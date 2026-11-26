@@ -15,20 +15,18 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const icon = (name, cls = '') => `<iconify-icon icon="mdi:${name}" class="${cls}" aria-hidden="true"></iconify-icon>`;
 
 const taka = n => (n < 0 ? '-' : '') + '৳' + Math.abs(Math.round(Number(n) || 0)).toLocaleString('en-IN');
-const ampm = h => (h % 24 < 12 ? 'AM' : 'PM');
-const hourLabel = h => `${h % 12 || 12}:00 ${ampm(h)}`;
-const timeRange = (start, hours) => `${hourLabel(start)} – ${hourLabel(start + hours)}`;
-/** Compact range: 6–7 AM, 11 AM–12 PM, 6–9 PM */
-const shortRange = (start, hours = 1) => {
-  const a = start % 12 || 12, z = (start + hours) % 12 || 12;
-  return ampm(start) === ampm(start + hours) ? `${a}–${z} ${ampm(start)}` : `${a} ${ampm(start)}–${z} ${ampm(start + hours)}`;
-};
-/** [6, 7, 9] → [{start: 6, hours: 2}, {start: 9, hours: 1}] (same rule as runs_ in Code.gs) */
-const toRuns = hrs => [...hrs].sort((a, z) => a - z).reduce((out, h) => {
+/* Slot times are minutes from midnight of the booking day: 23:00–00:30 is [1380, 1470]. */
+/** 1050 → "5:30 PM" */
+const tLabel = m => { const h = Math.floor(m / 60) % 24; return `${h % 12 || 12}:${String(m % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+/** [1020, 1110] → "5:00–6:30 PM"; [1380, 1470] → "11:00 PM–12:30 AM" */
+const spanLabel = ([a, z]) => { const x = tLabel(a), y = tLabel(z); return x.slice(-2) === y.slice(-2) ? `${x.slice(0, -3)}–${y}` : `${x}–${y}`; };
+/** Joins touching spans: [[420, 510], [510, 600]] → [[420, 600]] */
+const mergeSpans = sp => [...sp].sort((x, y) => x[0] - y[0]).reduce((out, [a, z]) => {
   const last = out[out.length - 1];
-  if (last && last.start + last.hours === h) last.hours++; else out.push({ start: h, hours: 1 });
+  if (last && last[1] === a) last[1] = z; else out.push([a, z]);
   return out;
 }, []);
+const spansText = sp => mergeSpans(sp).map(spanLabel).join(', ');
 
 /** Comma/new-line separated text → trimmed list. */
 const splitList = v => String(v || '').split(/[\n,]+/).map(x => x.trim()).filter(Boolean);

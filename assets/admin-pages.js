@@ -6,15 +6,18 @@ const STATUS_ICON = { Pending: 'clock-outline', Confirmed: 'check-circle-outline
 const STATUS_FILL = { Confirmed: '#17663f', Pending: '#b86e00', Completed: '#34507a', Cancelled: '#9e2a23' };
 
 const chip = s => (s ? `<span class="chip chip-${s}">${icon(STATUS_ICON[s])}${s === 'Check' ? 'Payment to check' : s}</span>` : '');
-/** "6–8 PM, 9–10 PM" for a booking's hours */
-const bTime = b => toRuns(b.hrs).map(r => shortRange(r.start, r.hours)).join(', ');
+/** "5:00–8:00 PM, 9:30–11:00 PM" for a booking's slots (b.sp = [[startMin, endMin], …]) */
+const bTime = b => spansText(b.sp);
+const t0 = b => (b.sp[0] || [0])[0];
+const overlaps = (sp, a, z) => sp.some(([x, y]) => x < z && a < y);
+/** How many price-list slots the day's bookings use */
+const slotsTaken = d => A.d.pricing.filter(x => (A.byDate[d] || []).some(b => overlaps(b.sp, x.start, x.end))).length;
 /** Online payment the customer sent, waiting for the admin to check the TrxID */
 const claim = b => (b.trxId && !b.paid ? `<small class="claim">${esc(b.payMethod)} ${taka(b.payClaim)} · TrxID <b>${esc(b.trxId)}</b></small>` : '');
 const sumBy = (arr, k) => arr.reduce((t, x) => t + (Number(typeof k === 'function' ? k(x) : x[k]) || 0), 0);
 const kpi = (ic, label, value, sub = '') => `<div class="kpi">${icon(ic)}<span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
 const empty = (msg, ic = 'inbox-outline') => `<div class="empty">${icon(ic)}<p>${msg}</p></div>`;
 const who = b => `<button class="link" data-act="view" data-id="${esc(b.id)}">${esc(b.name)}</button><small>${esc(b.phone)}</small>`;
-const openHours = () => A.d.settings.closeHour - A.d.settings.openHour;
 const thumbs = text => `<div class="thumbs">${splitList(text).map(u => `<img src="${esc(imgSrc(u))}" alt="" loading="lazy" onerror="this.classList.add('bad')">`).join('')}</div>`;
 const when = b => `${fmtDate(b.date)}<small>${bTime(b)}</small>`;
 const act = (a, id, ic, label, cls = '') => `<button class="btn btn-sm ${cls}" data-act="${a}" data-id="${esc(id)}">${icon(ic)}${label}</button>`;
@@ -74,7 +77,7 @@ function dailyMoney(from, to) {
 const PAGES = {
   overview() {
     const { today } = A.d, bk = A.d.bookings;
-    const todays = bk.filter(b => b.date === today && b.held).sort((a, b) => a.hrs[0] - b.hrs[0]);
+    const todays = bk.filter(b => b.date === today && b.held).sort((a, b) => t0(a) - t0(b));
     const requests = bk.filter(b => b.status === 'Pending' && b.source === 'web' && b.date >= today).sort((a, b) => String(b.createdAt).localeCompare(a.createdAt));
     const reqItem = b => `<li class="item"><div class="who">${who(b)}</div><div>${when(b)}</div>
       <div>${taka(b.total)}${claim(b) || `<small>${b.paid ? `Paid ${taka(b.paid)}` : 'No advance yet'}</small>`}</div><div>${chip(b.trxId && !b.paid ? 'Check' : 'Pending')}</div>
@@ -98,7 +101,7 @@ const PAGES = {
   bookings() {
     const f = A.f, q = f.q.toLowerCase();
     const rows = A.d.bookings.filter(b => (!f.status || b.status === f.status) && (!f.from || b.date >= f.from) && (!f.to || b.date <= f.to)
-      && (!q || `${b.id} ${b.name} ${b.phone}`.toLowerCase().includes(q))).sort((a, b) => b.date.localeCompare(a.date) || b.hrs[0] - a.hrs[0]);
+      && (!q || `${b.id} ${b.name} ${b.phone}`.toLowerCase().includes(q))).sort((a, b) => b.date.localeCompare(a.date) || t0(b) - t0(a));
     A.view = rows;
     const shown = rows.slice(0, A.limit);
     return `<div class="filters">
@@ -132,7 +135,7 @@ const PAGES = {
 
   payments() {
     const bk = A.d.bookings, active = bk.filter(b => b.status !== 'Cancelled'), booked = sumBy(active, 'total'), collected = sumBy(A.d.payments, 'amount');
-    const dues = active.filter(b => b.due > 0).sort((a, b) => a.date.localeCompare(b.date) || a.hrs[0] - b.hrs[0]);
+    const dues = active.filter(b => b.due > 0).sort((a, b) => a.date.localeCompare(b.date) || t0(a) - t0(b));
     const log = [...A.d.payments].sort((a, b) => String(b.date).localeCompare(a.date));
     const tab = A.f.ptab;
     return `<div class="kpis">${kpi('cash', 'Booked value', taka(booked), 'Cancelled bookings left out')}${kpi('cash-check', 'Collected', taka(collected), 'Advances, settlements and refunds')}
@@ -165,42 +168,45 @@ const PAGES = {
     const [from, to] = periodRange(A.f.period), inR = d => String(d).slice(0, 10) >= from && String(d).slice(0, 10) <= to;
     const bk = A.d.bookings.filter(b => inR(b.date)), active = bk.filter(b => b.status !== 'Cancelled'), cancelled = bk.length - active.length;
     const collected = sumBy(A.d.payments.filter(p => inR(p.date)), 'amount'), spent = sumBy(A.d.expenses.filter(e => inR(e.date)), 'amount');
-    const bandHours = A.d.pricing.map(p => ({ label: esc(p.label), v: sumBy(active, b => b.hrs.filter(h => h >= p.start && h < p.end).length) }));
+    const groups = [...new Set(A.d.pricing.map(x => x.group))].map(g => A.d.pricing.filter(x => x.group === g));
+    const bandHours = groups.map(list => ({ label: esc(list[0].group), v: sumBy(active, b => list.filter(x => overlaps(b.sp, x.start, x.end)).length) }));
     const days = (new Date(to) - new Date(from)) / 864e5;
     return `<div class="filters"><select class="input" data-f="period" aria-label="Period">
       ${[['month', 'This month'], ['last', 'Last month'], ['30', 'Last 30 days'], ['all', 'All time']].map(([v, l]) => `<option value="${v}" ${v === A.f.period ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <span class="meta">${fmtDate(from)} – ${fmtDate(to)}</span></div>
     <div class="kpis">
       ${kpi('calendar-check-outline', 'Bookings', active.length, `${cancelled} cancelled (${bk.length ? Math.round(cancelled / bk.length * 100) : 0}%)`)}
-      ${kpi('soccer-field', 'Hours played', sumBy(active, 'hours'))}${kpi('cash', 'Booked value', taka(sumBy(active, 'total')))}
+      ${kpi('soccer-field', 'Hours played', +sumBy(active, 'hours').toFixed(1))}${kpi('cash', 'Booked value', taka(sumBy(active, 'total')))}
       ${kpi('cash-check', 'Collected', taka(collected))}${kpi('receipt-text-outline', 'Expenses', taka(spent))}
       ${kpi('scale-balance', 'Net cash', taka(collected - spent), 'Collected minus expenses')}</div>
     ${days <= 62 ? panel('Booked value and collections by day', moneyChart(dailyMoney(from, to))) : ''}
     <div class="cols">
       ${panel('Bookings by status', hbars(A.d.statuses.map(s => ({ label: chip(s), v: bk.filter(b => b.status === s).length, color: STATUS_FILL[s] }))))}
-      ${panel('Hours booked by time of day', hbars(bandHours, v => v + ' h'))}
+      ${panel('Slots booked by time of day', hbars(bandHours, v => v + ' slots'))}
       ${panel('Expenses by category', hbars(A.d.categories.map(c => ({ label: esc(c), v: sumBy(A.d.expenses.filter(e => inR(e.date) && e.category === c), 'amount') })).filter(x => x.v).sort((a, b) => b.v - a.v), taka))}
     </div>`;
   },
 
   pricing() {
-    const s = A.d.settings, opts = sel => Array.from({ length: 25 }, (_, h) => `<option value="${h}" ${h === sel ? 'selected' : ''}>${hourLabel(h)}</option>`).join('');
-    const row = p => `<tr><td data-label="Name"><input class="input" name="label" value="${esc(p.label)}" required></td>
-      <td data-label="From"><select class="input" name="start">${opts(p.start)}</select></td><td data-label="To"><select class="input" name="end">${opts(p.end)}</select></td>
-      <td data-label="Weekday ৳/hr"><input class="input" type="number" min="0" name="weekday" value="${p.weekday}" required></td>
-      <td data-label="Weekend ৳/hr"><input class="input" type="number" min="0" name="weekend" value="${p.weekend}" required></td>
-      <td data-label="">${iconAct('del-band', '', 'delete-outline', 'Remove band')}</td></tr>`;
+    const s = A.d.settings, hm = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    const row = p => `<tr><td data-label="Group"><input class="input" name="group" value="${esc(p.group)}" list="slotGroups" required></td>
+      <td data-label="Start"><input class="input" type="time" name="start" value="${p.start === '' ? '' : hm(p.start)}" required></td>
+      <td data-label="End"><input class="input" type="time" name="end" value="${p.end === '' ? '' : hm(p.end)}" required></td>
+      <td data-label="Weekday ৳"><input class="input" type="number" min="0" name="weekday" value="${p.weekday}" required></td>
+      <td data-label="Weekend ৳"><input class="input" type="number" min="0" name="weekend" value="${p.weekend}" required></td>
+      <td data-label="">${iconAct('del-band', '', 'delete-outline', 'Remove slot')}</td></tr>`;
     A.bandRow = row;
     return panel('Offer', `<form class="form" data-form="offer">
-        <label class="switch"><input type="checkbox" name="offerActive" ${s.offerActive ? 'checked' : ''}><span></span>Show the offer and discounted prices</label>
+        <label class="switch"><input type="checkbox" name="offerActive" ${s.offerActive ? 'checked' : ''}><span></span>Give the discount when customers book</label>
         <div class="grid-2"><label class="field">Discount (%)<input class="input" type="number" min="0" max="90" name="offerPercent" value="${s.offerPercent}"></label>
         <label class="field">Banner text<input class="input" name="offerTitle" value="${esc(s.offerTitle)}" maxlength="80"></label></div>
         <label class="field"><span>Extra offer line <small>shown under prices, leave empty to hide</small></span><input class="input" name="offerNote" value="${esc(s.offerNote)}" maxlength="120"></label>
         <div class="form-end"><button class="btn btn-turf">${icon('content-save')}Save offer</button></div></form>`)
-    + panel('Hourly rates', `<p class="meta">Regular price per hour. Customers see it with the offer discount applied. Bands should cover opening hours (${hourLabel(s.openHour)} – ${hourLabel(s.closeHour)}) without gaps.</p>
-      <form class="form" data-form="rates"><div class="tbl-wrap"><table class="tbl rates"><thead><tr><th>Name</th><th>From</th><th>To</th><th>Weekday ৳/hr</th><th>Weekend ৳/hr</th><th></th></tr></thead>
+    + panel('Slots and booking rates', `<p class="meta">Each row is one bookable slot with its regular booking rate. The price table on the site shows these rates; the discount above is applied only when a customer books. A slot may end after midnight (e.g. 23:00 to 00:30).</p>
+      <form class="form" data-form="rates"><datalist id="slotGroups">${[...new Set(A.d.pricing.map(x => x.group))].map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+      <div class="tbl-wrap"><table class="tbl rates"><thead><tr><th>Group</th><th>Start</th><th>End</th><th>Weekday ৳</th><th>Weekend ৳</th><th></th></tr></thead>
       <tbody id="rateRows">${A.d.pricing.map(row).join('')}</tbody></table></div>
-      <div class="form-end"><button type="button" class="btn" data-act="add-band">${icon('plus')}Add time band</button><button class="btn btn-turf">${icon('content-save')}Save rates</button></div></form>`);
+      <div class="form-end"><button type="button" class="btn" data-act="add-band">${icon('plus')}Add slot</button><button class="btn btn-turf">${icon('content-save')}Save slots</button></div></form>`);
   },
 
   settings() {
@@ -226,7 +232,7 @@ const SETTING_GROUPS = [
   ['Logo & photos', [['logoUrl', 'Logo link', 'images', 'Google Drive or image link; empty = built-in logo'],
     ['heroImages', 'Top slideshow photos', 'images', 'one link per line; Google Drive files must be shared "Anyone with the link"'],
     ['slideSeconds', 'Change photo every', 'number', 'seconds'], ['gallery', 'Photos section', 'images', 'one link per line, optional']]],
-  ['Booking rules', [['openHour', 'Opens at', 'number', 'hour 0–23'], ['closeHour', 'Closes at', 'number', 'hour 1–24'], ['maxHours', 'Most hours per online request', 'number', 'hours'],
+  ['Booking rules', [['maxHours', 'Most slots per online booking', 'number', 'slots'],
     ['bookAheadDays', 'Book up to', 'number', 'days ahead'], ['payMinutes', 'Time to pay online', 'number', 'minutes, 1 to 1440 (24 h)'], ['advancePercent', 'Advance to confirm', 'number', '% of total'],
     ['holidays', 'Holidays with weekend prices', 'textarea', 'dates like 2026-12-16, comma separated']]],
   ['About & footer', [['aboutTitle', 'About heading'], ['brandLine', 'Brand words', 'text', 'comma separated, e.g. Play, Friends, Fitness, Fun'],
@@ -243,51 +249,48 @@ function periodRange(p) {
   return [m + '-01', monthEnd(m)];
 }
 
-/** One day hour by hour: bookings, blocks, free hours with Book / Block buttons. */
+/** One day slot by slot: holds (paying now), bookings, blocks, free slots with Book / Block buttons. */
 function dayView(day) {
-  const s = A.d.settings, now = day === A.d.today ? A.d.hour : day < A.d.today ? 99 : -1;
+  const now = day === A.d.today ? A.d.min : day < A.d.today ? 1e4 : -1; // minutes since midnight
   const bk = A.byDate[day] || [], bl = A.d.blocks.filter(x => x.date === day), ho = A.d.holds.filter(x => x.date === day);
-  const rows = [];
-  let free = 0;
-  for (let h = s.openHour; h < s.closeHour;) {
-    const b = bk.find(x => x.hrs.includes(h)), k = bl.find(x => h >= +x.start && h < +x.end), o = ho.find(x => x.hrs.includes(h));
-    const runEnd = x => { let e = h; while (x.hrs.includes(e)) e++; return e; };
-    if (o) {
-      const end = runEnd(o);
-      rows.push(`<li class="srow held"><div class="stime">${timeRange(h, end - h)}</div><div class="who"><b>${icon('timer-sand')} ${esc(o.name)}</b><small>${esc(o.phone)}</small></div>
-        <div><small>Paying now, held till ${new Date(o.until).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dhaka' })}</small></div><div></div><div></div></li>`);
-      h = end;
-    } else if (b) {
-      const end = runEnd(b);
-      rows.push(`<li class="srow booked"><div class="stime">${timeRange(h, end - h)}${b.hrs.length > end - h ? `<small>part of ${esc(b.id)}</small>` : ''}</div><div class="who">${who(b)}</div>
-        <div>${taka(b.total)}${claim(b) || `<small>${b.due > 0 ? `Due ${taka(b.due)}` : 'Fully paid'}</small>`}</div><div>${chip(b.status)}</div>
-        <div class="item-act">${b.due > 0 ? iconAct('pay', b.id, 'cash-plus', 'Record payment') : ''}${iconAct('edit', b.id, 'pencil', 'Edit')}${waBtn(b)}</div></li>`);
-      h = end;
-    } else if (k) {
-      rows.push(`<li class="srow blocked"><div class="stime">${timeRange(h, +k.end - h)}</div><div class="who"><b>${icon('cone')} ${esc(k.reason)}</b><small>Closed for booking</small></div>
-        <div></div><div></div><div class="item-act">${act('unblock', k.id, 'lock-open-variant-outline', 'Open again')}</div></li>`);
-      h = +k.end;
-    } else {
-      free++;
-      rows.push(`<li class="srow free${h <= now ? ' gone' : ''}"><div class="stime">${timeRange(h, 1)}</div><div class="who"><b>Free</b></div><div></div><div></div>
-        <div class="item-act">${act('book-slot', h, 'plus', 'Book')}${act('block', h, 'cone', 'Block')}</div></li>`);
-      h++;
-    }
-  }
-  const blockedHrs = sumBy(bl, x => x.end - x.start);
+  // Who uses each slot; touching slots of the same booking/hold/block become one row
+  const runs = [];
+  A.d.pricing.forEach(x => {
+    const o = ho.find(h => overlaps(h.sp, x.start, x.end)), b = bk.find(y => overlaps(y.sp, x.start, x.end)), k = bl.find(y => overlaps(y.sp, x.start, x.end));
+    const owner = o ? ['held', o] : b ? ['booking', b] : k ? ['blocked', k] : ['free', null];
+    const last = runs[runs.length - 1];
+    if (last && owner[1] && last.item === owner[1] && last.end === x.start) { last.end = x.end; last.n++; }
+    else runs.push({ type: owner[0], item: owner[1], start: x.start, end: x.end, key: x.key, n: 1 });
+  });
+  const till = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dhaka' });
+  const rows = runs.map(r => {
+    const time = spanLabel([r.start, r.end]), x = r.item;
+    if (r.type === 'held') return `<li class="srow held"><div class="stime">${time}</div><div class="who"><b>${icon('timer-sand')} ${esc(x.name)}</b><small>${esc(x.phone)}</small></div>
+        <div><small>Paying now, kept till ${till(x.until)}</small></div><div></div><div></div></li>`;
+    if (r.type === 'booking') return `<li class="srow ${x.status === 'Pending' ? 'onhold' : 'booked'}"><div class="stime">${time}${bTime(x) !== time ? `<small>part of ${esc(x.id)}</small>` : ''}</div><div class="who">${who(x)}</div>
+        <div>${taka(x.total)}${claim(x) || `<small>${x.due > 0 ? `Due ${taka(x.due)}` : 'Fully paid'}</small>`}</div><div>${x.status === 'Pending' ? `<span class="chip chip-Pending">${icon('clock-outline')}On hold</span>` : chip(x.status)}</div>
+        <div class="item-act">${x.status === 'Pending' && x.trxId ? act('confirm', x.id, 'shield-check', 'Verify & confirm', 'btn-turf') : ''}${x.due > 0 && !(x.trxId && !x.paid) ? iconAct('pay', x.id, 'cash-plus', 'Record payment') : ''}${iconAct('edit', x.id, 'pencil', 'Edit')}${waBtn(x)}</div></li>`;
+    if (r.type === 'blocked') return `<li class="srow blocked"><div class="stime">${time}</div><div class="who"><b>${icon('cone')} ${esc(x.reason)}</b><small>Closed for booking</small></div>
+        <div></div><div></div><div class="item-act">${act('unblock', x.id, 'lock-open-variant-outline', 'Open again')}</div></li>`;
+    return `<li class="srow free${r.start < now ? ' gone' : ''}"><div class="stime">${time}</div><div class="who"><b>Free</b></div><div></div><div></div>
+        <div class="item-act">${act('book-slot', r.key, 'plus', 'Book')}${act('block', r.key, 'cone', 'Block')}</div></li>`;
+  });
+  const count = t => sumBy(runs.filter(r => t(r)), 'n');
   return `<div class="filters daynav">
     ${iconAct('day', -1, 'chevron-left', 'Previous day')}<input class="input" type="date" data-f="day" value="${day}" aria-label="Day">${iconAct('day', 1, 'chevron-right', 'Next day')}
     <button class="btn" data-act="day" data-id="0">Today</button><b class="dayname">${fmtDate(day, { weekday: 'long', day: 'numeric', month: 'long' })}</b></div>
-  <div class="kpis">${kpi('soccer-field', 'Booked hours', sumBy(bk, 'hours'), taka(sumBy(bk, 'total')) + ' booked value')}${kpi('calendar-blank-outline', 'Free hours', free)}${kpi('cone', 'Blocked hours', blockedHrs)}</div>
+  <div class="kpis">${kpi('soccer-field', 'Booked slots', count(r => r.type === 'booking' && r.item.status !== 'Pending'), taka(sumBy(bk, 'total')) + ' booked value')}
+    ${kpi('clock-outline', 'On hold', count(r => r.type === 'held' || (r.type === 'booking' && r.item.status === 'Pending')), 'paid, waiting for your check')}
+    ${kpi('calendar-blank-outline', 'Free slots', count(r => r.type === 'free'))}${kpi('cone', 'Blocked slots', count(r => r.type === 'blocked'))}</div>
   <section class="panel"><ul class="list schedule">${rows.join('')}</ul></section>`;
 }
 
 /** Month grid: each day shows how many bookings and how full the pitch is. Click a day to open it. */
 function calendar(month, sel) {
-  const first = month + '-01', lead = new Date(first + 'T12:00:00Z').getUTCDay(), open = openHours();
+  const first = month + '-01', lead = new Date(first + 'T12:00:00Z').getUTCDay(), open = A.d.pricing.length || 1;
   const days = []; for (let d = first; d.startsWith(month); d = addDays(d, 1)) days.push(d);
   const cell = d => {
-    const bk = A.byDate[d] || [], hrs = sumBy(bk, 'hours'), pending = bk.filter(b => b.status === 'Pending').length;
+    const bk = A.byDate[d] || [], hrs = slotsTaken(d), pending = bk.filter(b => b.status === 'Pending').length;
     const cls = ['cal-day', d === sel && 'on', d === A.d.today && 'today', d < A.d.today && 'past'].filter(Boolean).join(' ');
     return `<button class="${cls}" data-act="pick-day" data-id="${d}" aria-label="${fmtDate(d, { day: 'numeric', month: 'long' })}: ${bk.length} bookings">
       <b>${Number(d.slice(8))}</b>${bk.length ? `<small>${bk.length} bk</small>` : ''}${pending ? `<em title="${pending} pending"></em>` : ''}
@@ -295,16 +298,16 @@ function calendar(month, sel) {
   };
   return `<div class="cal">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<span class="cal-h">${x}</span>`).join('')}
     ${'<span></span>'.repeat(lead)}${days.map(cell).join('')}</div>
-    <p class="meta cal-key"><i class="occ" style="--p:60%"></i> bar = hours booked <em></em> = waiting for confirmation</p>`;
+    <p class="meta cal-key"><i class="occ" style="--p:60%"></i> bar = slots booked <em></em> = waiting for confirmation</p>`;
 }
 
 /** Overview strip: the next 7 days at a glance. */
 function weekStrip() {
-  const open = openHours();
+  const open = A.d.pricing.length || 1;
   return `<div class="week">${Array.from({ length: 7 }, (_, i) => addDays(A.d.today, i)).map((d, i) => {
-    const bk = A.byDate[d] || [], hrs = sumBy(bk, 'hours'), pending = bk.filter(b => b.status === 'Pending').length;
+    const bk = A.byDate[d] || [], hrs = slotsTaken(d), pending = bk.filter(b => b.status === 'Pending').length;
     return `<button class="wk" data-act="pick-day" data-id="${d}"><span>${i ? fmtDate(d, { weekday: 'short' }) : 'Today'}</span>
       <b>${fmtDate(d, { day: 'numeric', month: 'short' })}</b><i class="occ" style="--p:${Math.min(100, hrs / open * 100)}%"></i>
-      <small>${hrs} of ${open} h booked</small>${pending ? `<small class="pend">${pending} waiting</small>` : ''}</button>`;
+      <small>${hrs} of ${open} slots taken</small>${pending ? `<small class="pend">${pending} waiting</small>` : ''}</button>`;
   }).join('')}</div>`;
 }

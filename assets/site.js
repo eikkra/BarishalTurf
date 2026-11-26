@@ -1,10 +1,10 @@
-// Public site logic. Needs api.js (api, $, esc, icon, taka, shortRange, toRuns, imgSrc…).
-// Talks to Code.gs: boot (settings + prices + 7 days of slots in one call), availability (other dates), book.
+// Public site logic. Needs api.js (api, $, esc, icon, taka, tLabel, spanLabel, spansText, imgSrc…).
+// Talks to Code.gs: boot (settings + slot prices + 7 days of slots in one call), availability (other dates), hold, release, pay.
 const T0 = performance.now();
 const S = { cfg: null, today: todayISO(), days: {}, date: todayISO(), sel: new Set(), seq: 0, slide: 0, slideKey: '', slideTimer: 0, bootAt: 0 };
 const form = $('#bookForm');
-const CACHE = 'bta_boot_v2';
-const STATE_TEXT = { held: 'On hold', booked: 'Booked', blocked: 'Closed', past: 'Over', closed: 'Closed' };
+const CACHE = 'bta_boot_v3'; // v3 = time-span slots (older cached shapes are ignored)
+const STATE_TEXT = { onhold: 'On hold', booked: 'Booked', blocked: 'Closed', past: 'Over' };
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const BAND_ICONS = [[/morn/i, 'weather-sunset-up'], [/mid|noon|day/i, 'white-balance-sunny'], [/even/i, 'weather-sunset-down'], [/night/i, 'weather-night']];
 const FACILITY_ICONS = [[/turf|field|grass/i, 'soccer-field'], [/friend|team/i, 'account-group'], [/light/i, 'lightbulb-on-outline'], [/park/i, 'parking'],
@@ -96,15 +96,16 @@ function applyBrand() {
   const map = `https://www.google.com/maps?q=${encodeURIComponent(s.mapQuery)}&output=embed`;
   if ($('#map').src !== map) $('#map').src = map;
   $('#offerBar').hidden = !s.offerActive;
-  $('#openHours').textContent = `Every day, ${hourLabel(s.openHour)} – ${hourLabel(s.closeHour)}`;
-  $('#footHours').textContent = `${hourLabel(s.openHour)} – ${hourLabel(s.closeHour)}`;
+  const p = S.cfg.pricing, open = p.length ? `${tLabel(p[0].start)} – ${tLabel(p[p.length - 1].end)}` : '';
+  $('#openHours').textContent = `Every day, ${open}`;
+  $('#footHours').textContent = open;
   $('#footLine').textContent = splitList(s.brandLine).join(' · ');
 
   // About: chips from brandLine, facts from the booking rules, photo = aboutImage or the first slideshow photo
   $('#aboutChips').innerHTML = splitList(s.brandLine).map(x => `<li>${esc(x)}</li>`).join('');
-  $('#factHours').textContent = shortRange(s.openHour, s.closeHour - s.openHour);
+  $('#factHours').textContent = p.length ? spanLabel([p[0].start, p[p.length - 1].end]) : '';
   $('#factDays').textContent = `${s.bookAheadDays} days`;
-  $('#factMax').textContent = `Up to ${s.maxHours} hrs`;
+  $('#factMax').textContent = `Up to ${s.maxHours} slots`;
   const aboutPhoto = s.aboutImage || splitList(s.heroImages)[0];
   $('#aboutImg').hidden = !aboutPhoto;
   $('#aboutMedia').classList.toggle('has-img', !!aboutPhoto);
@@ -139,22 +140,22 @@ function renderPrices() {
     [`${s.advancePercent}% advance`, `Pay at least ${s.advancePercent}% to book your slot`, 'calendar-check'],
   ].filter(Boolean).map(([t, d, ic], i) => `<div class="offer" style="--i:${i}">${icon(ic)}<div><b>${esc(t)}</b><span>${esc(d)}</span></div></div>`).join('');
 
-  // One table like the flyer: every hour, weekday and weekend prices side by side
+  // One table like the flyer: every slot with its weekday and weekend booking rate (the offer shows when booking)
   const compact = matchMedia('(max-width: 760px)').matches;
-  const head = (weekend, cls) => `<th class="${cls}${weekend === todayWk ? ' is-today' : ''}" ${!compact && offer ? 'colspan="2"' : ''}>
-    ${weekend ? 'Weekends' : 'Weekdays'}<small>${weekend ? `${wk.map(d => DAY_NAMES[d]).join(', ')} & govt. holidays` : dayRange([0, 1, 2, 3, 4, 5, 6].filter(d => !wk.includes(d)))}</small></th>`;
-  const price = (reg, now) => (compact ? `<td class="pc">${offer ? `<s>${taka(reg)}</s>` : ''}<b>${taka(now)}</b></td>`
-    : `${offer ? `<td class="reg">${taka(reg)}</td>` : ''}<td class="now">${taka(now)}</td>`);
-  const body = S.cfg.pricing.map((b, bi) => {
-    const hrs = Array.from({ length: b.end - b.start }, (_, i) => b.start + i), label = `${icon(pickIcon(BAND_ICONS, b.label, 'clock-outline'))}${esc(b.label)}`;
-    return (compact ? `<tr class="band-row band-${bi % 2}"><td colspan="3">${label}<small>${shortRange(b.start, b.end - b.start)}</small></td></tr>` : '')
-      + hrs.map((h, i) => `<tr class="band-${bi % 2}">${!compact && !i ? `<td class="band" rowspan="${hrs.length}">${label}</td>` : ''}
-        <td class="time">${compact ? shortRange(h) : timeRange(h, 1).replace(/:00/g, '')}</td>${price(b.weekday, b.weekdayPrice)}${price(b.weekend, b.weekendPrice)}</tr>`).join('');
+  const head = weekend => `<th class="${weekend ? 'we' : 'wd'}${weekend === todayWk ? ' is-today' : ''}">${weekend ? 'Weekends' : 'Weekdays'}
+    <small>${weekend ? `${wk.map(d => DAY_NAMES[d]).join(', ')} & govt. holidays` : dayRange([0, 1, 2, 3, 4, 5, 6].filter(d => !wk.includes(d)))}</small></th>`;
+  const groups = [...new Set(S.cfg.pricing.map(x => x.group))].map(g => S.cfg.pricing.filter(x => x.group === g));
+  const body = groups.map((list, gi) => {
+    const label = `${icon(pickIcon(BAND_ICONS, list[0].group, 'clock-outline'))}${esc(list[0].group)}`;
+    return (compact ? `<tr class="band-row band-${gi % 2}"><td colspan="3">${label}</td></tr>` : '')
+      + list.map((x, i) => `<tr class="band-${gi % 2}">${!compact && !i ? `<td class="band" rowspan="${list.length}">${label}</td>` : ''}
+        <td class="time">${compact ? spanLabel([x.start, x.end]) : `${tLabel(x.start)} – ${tLabel(x.end)}`}</td>
+        <td class="now">${taka(x.weekday)}</td><td class="now">${taka(x.weekend)}</td></tr>`).join('');
   }).join('');
-  const sub = !compact && offer ? `<tr><th class="wd">Regular</th><th class="wd">Discount</th><th class="we">Regular</th><th class="we">Discount</th></tr>` : '';
-  const cols = compact ? [30, 35, 35] : [15, 17, ...Array(offer ? 4 : 2).fill(offer ? 17 : 34)]; // equal weekday/weekend widths
+  const cols = compact ? [36, 32, 32] : [18, 26, 28, 28];
   $('#rateTables').innerHTML = `<div class="rate"><table class="ptable ${compact ? 'compact' : ''}"><colgroup>${cols.map(w => `<col style="width:${w}%">`).join('')}</colgroup><thead>
-    <tr>${compact ? '<th rowspan="1">Time</th>' : `<th rowspan="${sub ? 2 : 1}">Slot</th><th rowspan="${sub ? 2 : 1}">Time</th>`}${head(false, 'wd')}${head(true, 'we')}</tr>${sub}</thead>
+    <tr>${compact ? '<th rowspan="2">Time</th>' : '<th rowspan="2">Slot</th><th rowspan="2">Time</th>'}${head(false)}${head(true)}</tr>
+    <tr><th class="wd">Booking rate</th><th class="we">Booking rate</th></tr></thead>
     <tbody>${body}</tbody></table></div>`;
 }
 matchMedia('(max-width: 760px)').addEventListener('change', () => S.cfg && renderPrices());
@@ -203,7 +204,7 @@ function pickDate(date) {
   $(`.day[data-date="${date}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
 }
 
-/* ───── Step 2: hour board (multi-select) ───── */
+/* ───── Step 2: slot board (multi-select) ───── */
 
 async function loadDay(date = S.date) {
   const seq = ++S.seq;
@@ -222,57 +223,58 @@ async function loadDay(date = S.date) {
 }
 
 function renderBoard() {
-  const slots = S.days[S.date] || [];
-  [...S.sel].forEach(h => { if (slots.find(x => x.h === h)?.state !== 'free') S.sel.delete(h); }); // someone booked it meanwhile
-  const groups = S.cfg.pricing.map(b => ({ b, slots: slots.filter(x => x.h >= b.start && x.h < b.end) })).filter(g => g.slots.length);
-  $('#board').innerHTML = groups.map(({ b, slots: list }) => `
-    <div><div class="band-head"><h3>${esc(b.label)}</h3><span>${shortRange(b.start, b.end - b.start)}</span><strong>${taka(list[0].price)}/hr</strong></div>
+  const slots = S.days[S.date] || [], offer = S.cfg.settings.offerActive;
+  [...S.sel].forEach(k => { if (slots.find(x => x.key === k)?.state !== 'free') S.sel.delete(k); }); // someone took it meanwhile
+  const groups = [...new Set(slots.map(x => x.group))].map(g => slots.filter(x => x.group === g));
+  $('#board').innerHTML = groups.map(list => `
+    <div><div class="band-head"><h3>${esc(list[0].group)}</h3><span>${spanLabel([list[0].start, list[list.length - 1].end])}</span>
+      ${offer ? `<strong>${S.cfg.settings.offerPercent}% off</strong>` : ''}</div>
     <div class="slots">${list.map(x => {
-      const on = S.sel.has(x.h), free = x.state === 'free';
-      return `<button type="button" class="slot ${x.state}" data-h="${x.h}" ${free ? '' : 'disabled'} aria-pressed="${on}" aria-label="${shortRange(x.h)}${free ? '' : ', ' + STATE_TEXT[x.state]}">
-        <b>${shortRange(x.h)}</b><small>${free ? taka(x.price) : STATE_TEXT[x.state]}</small></button>`;
-    }).join('')}</div></div>`).join('') || `<div class="board-msg">${icon('calendar-remove')} No hours open on this day.</div>`;
+      const on = S.sel.has(x.key), free = x.state === 'free';
+      return `<button type="button" class="slot ${x.state}" data-k="${x.key}" ${free ? '' : 'disabled'} aria-pressed="${on}" aria-label="${spanLabel([x.start, x.end])}${free ? '' : ', ' + STATE_TEXT[x.state]}">
+        <b>${spanLabel([x.start, x.end])}</b>${free ? `<small>${x.regular > x.price ? `<s>${taka(x.regular)}</s> ` : ''}${taka(x.price)}</small>` : `<small class="st">${STATE_TEXT[x.state]}</small>`}</button>`;
+    }).join('')}</div></div>`).join('') || `<div class="board-msg">${icon('calendar-remove')} No slots open on this day.</div>`;
   renderSummary();
 }
 
 /* ───── Summary ───── */
 
 function quote() {
-  const slots = S.days[S.date] || [], runs = toRuns(S.sel).map(r => {
-    const hrs = slots.filter(x => x.h >= r.start && x.h < r.start + r.hours);
-    return { ...r, regular: hrs.reduce((t, x) => t + x.regular, 0), total: hrs.reduce((t, x) => t + x.price, 0) };
+  const pick = (S.days[S.date] || []).filter(x => S.sel.has(x.key));
+  const runs = mergeSpans(pick.map(x => [x.start, x.end])).map(([a, z]) => {
+    const inRun = pick.filter(x => x.start >= a && x.end <= z);
+    return { span: [a, z], count: inRun.length, total: inRun.reduce((t, x) => t + x.price, 0) };
   });
-  return { runs, regular: runs.reduce((t, r) => t + r.regular, 0), total: runs.reduce((t, r) => t + r.total, 0), hours: S.sel.size };
+  return { runs, regular: pick.reduce((t, x) => t + x.regular, 0), total: pick.reduce((t, x) => t + x.price, 0), count: pick.length };
 }
 
 function renderSummary() {
   const el = $('#summary'), bar = $('#mobileBar');
   if (!S.cfg || !S.sel.size) {
-    el.innerHTML = `<h3>Your booking</h3><p class="summary-empty">Pick a day and tap the hours you want to play.</p>`;
+    el.innerHTML = `<h3>Your booking</h3><p class="summary-empty">Pick a day and tap the slots you want to play.</p>`;
     bar.hidden = true;
     return;
   }
-  const s = S.cfg.settings, q = quote(), advance = Math.ceil(q.total * s.advancePercent / 100);
+  const s = S.cfg.settings, q = quote(), advance = Math.ceil(q.total * s.advancePercent / 100), n = c => `${c} slot${c > 1 ? 's' : ''}`;
   el.innerHTML = `<h3>Your booking</h3>
-    <ul class="picked">${q.runs.map(r => `<li><b>${shortRange(r.start, r.hours)}</b><span>${r.hours} hr${r.hours > 1 ? 's' : ''}, ${taka(r.total)}</span></li>`).join('')}</ul>
+    <ul class="picked">${q.runs.map(r => `<li><b>${spanLabel(r.span)}</b><span>${n(r.count)}, ${taka(r.total)}</span></li>`).join('')}</ul>
     <dl><div><dt>Day</dt><dd>${fmtDate(S.date, { weekday: 'long', day: 'numeric', month: 'short' })}</dd></div>
-      <div><dt>Total time</dt><dd>${q.hours} hour${q.hours > 1 ? 's' : ''}</dd></div>
-      ${q.regular > q.total ? `<div><dt>Offer saving</dt><dd>- ${taka(q.regular - q.total)}</dd></div>` : ''}
+      <div><dt>Slots</dt><dd>${n(q.count)}</dd></div>
+      ${q.regular > q.total ? `<div><dt>Discount (${s.offerPercent}%)</dt><dd>- ${taka(q.regular - q.total)}</dd></div>` : ''}
       <div class="total"><dt>Total</dt><dd>${q.regular > q.total ? `<s>${taka(q.regular)}</s>` : ''}${taka(q.total)}</dd></div>
       <div><dt>Advance to confirm</dt><dd>${taka(advance)} (${s.advancePercent}%)</dd></div></dl>
     <button class="btn btn-gold" id="sendBtn" type="button">${icon('cellphone-check')}Continue to payment</button>
-    <p class="fine">Next: pay ${taka(advance)} by bKash or Nagad within ${mins(s.payMinutes)} and enter the TrxID. Your booking is sent only after that.</p>`;
+    <p class="fine">Next: pay ${taka(advance)} by bKash or Nagad within ${mins(s.payMinutes)} and enter the TrxID. Your slots show as On hold until we confirm.</p>`;
   $('#sendBtn').onclick = submit;
-  $('#mbTime').textContent = `${fmtDate(S.date, { day: 'numeric', month: 'short' })}, ${q.hours} hr${q.hours > 1 ? 's' : ''}`;
+  $('#mbTime').textContent = `${fmtDate(S.date, { day: 'numeric', month: 'short' })}, ${n(q.count)}`;
   $('#mbTotal').textContent = taka(q.total);
   bar.hidden = false;
 }
 
-/* ───── Payment: hold the hours → customer pays by bKash/Nagad → TrxID → booking is created ───── */
+/* ───── Payment: hold the slots → customer pays by bKash/Nagad → TrxID → booking is created (On hold) ───── */
 
 const mins = m => (m < 60 ? `${m} minute${m > 1 ? 's' : ''}` : `${Math.floor(m / 60)} hour${m >= 120 ? 's' : ''}${m % 60 ? ` ${m % 60} min` : ''}`);
 const clock = ms => { const t = Math.max(0, Math.round(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, x = String(t % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; };
-const runsText = hrs => toRuns(hrs).map(r => shortRange(r.start, r.hours)).join(', ');
 
 async function submit() {
   const f = Object.fromEntries(new FormData(form)), phone = f.phone.replace(/\D/g, '').replace(/^88/, '');
@@ -300,7 +302,7 @@ function payModal(h) {
   let method = 'bKash', paid = false;
   const dlg = openModal(`<h2>Pay to book</h2>
     <div class="pay-head"><div><span>Booking ID</span><b>${esc(h.id)}</b></div><div class="pay-timer" role="timer"><span>Time left</span><b id="payClock">${clock(h.until - Date.now())}</b></div></div>
-    <p class="pay-sum">${icon('calendar')} ${day}: <b>${runsText(h.hrs)}</b> · Total ${taka(h.total)}</p>
+    <p class="pay-sum">${icon('calendar')} ${day}: <b>${spansText(h.sp)}</b> · Total ${taka(h.total)}</p>
     <div class="pay-methods" role="radiogroup" aria-label="Pay with">
       ${['bKash', 'Nagad'].map(m => `<button type="button" role="radio" class="pm pm-${m.toLowerCase()}" data-m="${m}" aria-checked="${m === method}">${m}</button>`).join('')}</div>
     <ol class="pay-steps">
@@ -332,7 +334,7 @@ function payModal(h) {
     $('.pay-timer', dlg).classList.toggle('low', left < 60000);
     if (left > 0) return;
     clearInterval(tick);
-    $('form', dlg).outerHTML = `<div class="pay-over">${icon('timer-off-outline')}<p>Time is over and the hours were released. Pick your hours again to book.</p><button class="btn" data-close>Pick again</button></div>`;
+    $('form', dlg).outerHTML = `<div class="pay-over">${icon('timer-off-outline')}<p>Time is over and the slots were released. Pick your slots again to book.</p><button class="btn" data-close>Pick again</button></div>`;
   }, 1000);
   dlg.addEventListener('close', () => {
     clearInterval(tick);
@@ -358,13 +360,13 @@ function payModal(h) {
 
 function doneView(dlg, r) {
   const s = S.cfg.settings, day = fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' });
-  const msg = `Hello ${s.name}, I booked ${r.id}.\nDay: ${day}\nTime: ${runsText(r.hrs)}\nName: ${r.name}\nPaid: ${taka(r.payClaim)} by ${r.payMethod}\nTrxID: ${r.trxId}\nPlease confirm.`;
+  const msg = `Hello ${s.name}, I booked ${r.id}.\nDay: ${day}\nTime: ${spansText(r.sp)}\nName: ${r.name}\nPaid: ${taka(r.payClaim)} by ${r.payMethod}\nTrxID: ${r.trxId}\nPlease confirm.`;
   dlg.innerHTML = `<button class="modal-x" type="button" aria-label="Close">${icon('close')}</button>
     ${icon('check-circle', 'done-icon')}<h2>Booking received</h2>
     <p>Your booking ID</p><div class="booking-ids"><span>${esc(r.id)}</span></div>
-    <ul class="done-list"><li>${icon('calendar')} ${day}: ${runsText(r.hrs)}</li><li>${icon('cash-check')} Paid ${taka(r.payClaim)} by ${esc(r.payMethod)}, TrxID ${esc(r.trxId)}</li>
+    <ul class="done-list"><li>${icon('calendar')} ${day}: ${spansText(r.sp)}</li><li>${icon('cash-check')} Paid ${taka(r.payClaim)} by ${esc(r.payMethod)}, TrxID ${esc(r.trxId)}</li>
       <li>${icon('cash')} Total ${taka(r.total)}, rest ${taka(r.total - r.payClaim)} at the turf</li></ul>
-    <div class="pay-box">We are checking your payment. You will get the confirmation on WhatsApp shortly.</div>
+    <div class="pay-box">Your slots are <b>On hold</b> while we check the payment. Once confirmed they show as <b>Booked</b> and you get a WhatsApp message.</div>
     <div class="modal-actions"><button class="btn" data-close>Done</button>
     <a class="btn btn-turf" href="${waLink(s.whatsapp, msg)}" target="_blank" rel="noopener">${icon('whatsapp')}Send on WhatsApp</a></div>`;
 }
@@ -372,12 +374,14 @@ function doneView(dlg, r) {
 /* ───── Hero card: today's real availability ───── */
 
 function renderToday(slots) {
-  const free = slots.filter(x => x.state === 'free'), booked = slots.filter(x => x.state === 'booked').length;
+  const free = slots.filter(x => x.state === 'free'), count = st => slots.filter(x => x.state === st).length;
   $('#todayFree').textContent = free.length;
-  $('#todayFreeLabel').textContent = `hour${free.length === 1 ? '' : 's'} free today`;
-  $('#todaySub').textContent = free.length ? `${booked} booked so far. Next free: ${shortRange(free[0].h)}` : 'Fully booked today. Try tomorrow.';
-  $('#todayRuler').innerHTML = slots.map(x => `<div class="tick ${x.state}" title="${shortRange(x.h)}: ${STATE_TEXT[x.state] || 'Free'}">
-    ${x.h === slots[0].h || x.h % 6 === 0 ? `<span>${hourLabel(x.h).replace(':00', '')}</span>` : ''}</div>`).join('');
+  $('#todayFreeLabel').textContent = `Slot${free.length === 1 ? '' : 's'} Free Today`;
+  $('#todaySub').textContent = free.length
+    ? `${count('booked')} booked, ${count('onhold')} on hold. Next free: ${spanLabel([free[0].start, free[0].end])}` : 'Fully booked today. Try tomorrow.';
+  // Tick width follows slot length; a label under the first slot of each group
+  $('#todayRuler').innerHTML = slots.map((x, i) => `<div class="tick ${x.state}" style="flex-grow:${x.end - x.start}" title="${spanLabel([x.start, x.end])}: ${STATE_TEXT[x.state] || 'Free'}">
+    ${!i || x.group !== slots[i - 1].group ? `<span>${tLabel(x.start).replace(':00', '')}</span>` : ''}</div>`).join('');
 }
 
 /* ───── Events ───── */
@@ -387,10 +391,10 @@ $('#otherDate').addEventListener('change', e => pickDate(e.target.value));
 $('#board').addEventListener('click', e => {
   const btn = e.target.closest('.slot');
   if (!btn || btn.disabled) return;
-  const h = Number(btn.dataset.h), max = S.cfg.settings.maxHours;
-  if (S.sel.has(h)) S.sel.delete(h);
-  else if (S.sel.size >= max) return toast(`You can pick up to ${max} hours in one request.`, 'error');
-  else S.sel.add(h);
+  const k = btn.dataset.k, max = S.cfg.settings.maxHours;
+  if (S.sel.has(k)) S.sel.delete(k);
+  else if (S.sel.size >= max) return toast(`You can pick up to ${max} slots in one booking.`, 'error');
+  else S.sel.add(k);
   renderBoard();
 });
 $('#menuBtn').addEventListener('click', () => $('#menuBtn').setAttribute('aria-expanded', $('#nav').classList.toggle('open')));

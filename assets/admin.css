@@ -255,3 +255,13 @@ body { background: var(--chalk); }
 .trx-id { font-size: 18px; letter-spacing: .06em; }
 .srow.held { border-left-color: #d1105f; background: #fff5fa; }
 .stime small { display: block; color: var(--muted); font-weight: 400; }
+
+/* v6 slots: On hold (paid, waiting for check) = orange, Booked = red, same as the website */
+.srow.onhold { border-left-color: #f5a524; background: #fff8ee; }
+.srow.booked { border-left-color: #e5484d; }
+.slot-pick > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.slot-pick legend small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+.slot-pick label { font-size: 14px; padding: 7px 11px; }
+.slot-pick label.taken { opacity: .45; cursor: not-allowed; text-decoration: line-through; }
+.tbl.rates input[type="time"] { min-width: 112px; }
+.sched-day .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }

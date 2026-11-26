@@ -97,32 +97,47 @@ function formModal(title, body, onSave, saveLabel = 'Save') {
 }
 
 const options = (list, sel, label = x => x) => list.map(x => `<option value="${x}" ${String(x) === String(sel) ? 'selected' : ''}>${label(x)}</option>`).join('');
-const hoursOf = s => Array.from({ length: s.closeHour - s.openHour }, (_, i) => s.openHour + i);
+/** Slot chips for one day; slots used by other bookings, holds or blocks are disabled. */
+function slotPicks(date, picked, exceptId) {
+  const used = [...(A.byDate[date] || []).filter(b => b.id !== exceptId), ...A.d.holds.filter(h => h.date === date), ...A.d.blocks.filter(x => x.date === date)];
+  return A.d.pricing.map(x => {
+    const busyNow = used.some(u => overlaps(u.sp, x.start, x.end));
+    return `<label class="${busyNow ? 'taken' : ''}" title="${busyNow ? 'Already taken' : ''}"><input type="checkbox" name="slots" value="${x.key}" ${picked.includes(x.key) ? 'checked' : ''} ${busyNow ? 'disabled' : ''}>${spanLabel([x.start, x.end])}</label>`;
+  }).join('');
+}
 
 function bookingModal(b, pre = {}) {
-  const s = A.d.settings, v = b ? { ...b, start: b.hrs[0] } : { name: '', phone: '', note: '', status: 'Confirmed', hours: 1, date: pre.date || A.d.today, start: pre.start ?? s.openHour };
-  const split = b && b.hrs.length > 1 && toRuns(b.hrs).length > 1;
+  const v = b || { name: '', phone: '', note: '', status: 'Confirmed', date: pre.date || A.d.today };
+  const picked = b ? A.d.pricing.filter(x => overlaps(b.sp, x.start, x.end)).map(x => x.key) : pre.slot ? [pre.slot] : [];
+  const odd = b && b.sp.some(([a, z]) => !A.d.pricing.some(x => x.start === a && x.end === z)) && mergeSpans(b.sp).length !== mergeSpans(A.d.pricing.filter(x => picked.includes(x.key)).map(x => [x.start, x.end])).length;
   const dlg = formModal(b ? `Edit ${esc(b.id)}` : 'New booking', `
     <div class="grid-2"><label class="field">Name or team<input class="input" name="name" required minlength="2" value="${esc(v.name)}"></label>
       <label class="field">Mobile<input class="input" name="phone" required inputmode="numeric" placeholder="01XXXXXXXXX" value="${esc(v.phone)}"></label></div>
-    <div class="grid-3"><label class="field">Date<input class="input" type="date" name="date" required value="${v.date}"></label>
-      <label class="field">Start<select class="input" name="start">${options(hoursOf(s), v.start, hourLabel)}</select></label>
-      <label class="field">Hours<select class="input" name="hours">${options(hoursOf(s).map((_, i) => i + 1), v.hours)}</select></label></div>
-    <div class="grid-2"><label class="field">Status<select class="input" name="status">${options(A.d.statuses, v.status)}</select></label>
-      <label class="field"><span>Total (৳) <small>${b ? 'changing the time resets it unless you edit it' : 'blank = standard price'}</small></span>
+    <div class="grid-2"><label class="field">Date<input class="input" type="date" name="date" required value="${v.date}"></label>
+      <label class="field">Status<select class="input" name="status">${options(A.d.statuses, v.status)}</select></label></div>
+    <fieldset class="days-pick slot-pick"><legend>Slots <small>${b ? `now: ${bTime(b)}` : 'tap one or more'}</small></legend><div id="slotPick">${slotPicks(v.date, picked, b?.id)}</div></fieldset>
+    <div class="grid-2"><label class="field"><span>Total (৳) <small>${b ? 'changing the slots resets it unless you edit it' : 'blank = standard price'}</small></span>
       <input class="input" type="number" min="0" name="total" value="${b ? b.total : ''}"></label></div>
     ${b ? '' : `<div class="grid-3"><label class="field">Advance received (৳)<input class="input" type="number" min="0" name="advance" placeholder="0"></label>
       <label class="field">Method<select class="input" name="method">${options(A.d.methods.filter(m => m !== 'Refund'), 'Cash')}</select></label>
       <label class="field">Reference<input class="input" name="ref" placeholder="TrxID"></label></div>`}
-    ${split ? `<p class="meta">This booking has separate hours (${bTime(b)}). They stay as they are unless you change the date, start or hours.</p>` : ''}
+    ${odd ? `<p class="meta">This booking was made with the old hourly times (${bTime(b)}). It keeps them unless you change the date or slots.</p>` : ''}
     <label class="field">Note<input class="input" name="note" maxlength="200" value="${esc(v.note)}"></label>`,
   async (f, d) => {
+    delete f.slots;
     if (b && !$('[name=total]', d).dataset.dirty) delete f.total; // let the server re-price unless the total was edited
-    const keepTime = b && !['date', 'start', 'hours'].some(n => $(`[name=${n}]`, d).dataset.dirty) ? 1 : undefined;
-    const id = await call('saveBooking', { ...f, id: b?.id, keepTime });
+    const keepTime = b && !$('[name=date]', d).dataset.dirty && !$('#slotPick', d).dataset.dirty ? 1 : undefined;
+    const slots = $$('[name=slots]:checked', d).map(x => x.value);
+    if (!keepTime && !slots.length) throw new Error('Pick at least one slot.');
+    const id = await call('saveBooking', { ...f, id: b?.id, keepTime, slots });
     toast(b ? 'Booking saved' : `Booking ${id} created`);
   }, b ? 'Save changes' : 'Create booking');
-  ['total', 'date', 'start', 'hours'].forEach(n => $(`[name=${n}]`, dlg).addEventListener('input', e => { e.target.dataset.dirty = '1'; }));
+  ['total', 'date'].forEach(n => $(`[name=${n}]`, dlg).addEventListener('input', e => { e.target.dataset.dirty = '1'; }));
+  $('#slotPick', dlg).addEventListener('change', e => { e.currentTarget.dataset.dirty = '1'; });
+  $('[name=date]', dlg).addEventListener('change', e => { // other day: show that day's free slots
+    const keep = $$('[name=slots]:checked', dlg).map(x => x.value);
+    $('#slotPick', dlg).innerHTML = slotPicks(e.target.value, keep, b?.id);
+  });
 }
 
 /** Everything about one booking: who, when, money, every payment, and the actions. */
@@ -131,7 +146,7 @@ function detailModal(b) {
   openModal(`<h2>${esc(b.id)}</h2><div class="det-chips">${chip(b.status)}${b.trxId && !b.paid ? chip('Check') : chip(b.pay)}</div>
     <dl class="det">
       <div><dt>Customer</dt><dd><b>${esc(b.name)}</b><br>${esc(b.phone)}</dd></div>
-      <div><dt>Day & time</dt><dd>${fmtDate(b.date, { weekday: 'long', day: 'numeric', month: 'long' })}<br>${bTime(b)} (${b.hours} h)</dd></div>
+      <div><dt>Day & time</dt><dd>${fmtDate(b.date, { weekday: 'long', day: 'numeric', month: 'long' })}<br>${bTime(b)} (${b.sp.length} slot${b.sp.length > 1 ? 's' : ''})</dd></div>
       <div><dt>Booked from</dt><dd>${b.source === 'web' ? 'Website' : 'Counter'}<br><small>${esc(b.createdAt)}</small></dd></div>
       ${b.note ? `<div><dt>Note</dt><dd>${esc(b.note)}</dd></div>` : ''}
       ${b.trxId ? `<div><dt>Online payment</dt><dd>${esc(b.payMethod)} ${taka(b.payClaim)}<br>TrxID <b class="trx-id">${esc(b.trxId)}</b><br><small>${b.paid ? 'Checked and recorded' : 'Check this TrxID in your ' + esc(b.payMethod) + ' app, then Verify & confirm'}</small></dd></div>` : ''}
@@ -165,11 +180,11 @@ function expenseModal(e) {
   async f => { await call('saveExpense', { ...f, id: e?.id }); toast('Expense saved'); }, e ? 'Save changes' : 'Add expense');
 }
 
-function blockModal(day, start) {
-  const s = A.d.settings, ends = hoursOf(s).map(h => h + 1);
-  formModal('Block time', `<p class="modal-sub">${fmtDate(day, { weekday: 'long', day: 'numeric', month: 'long' })}. Blocked hours cannot be booked online.</p>
-    <div class="grid-2"><label class="field">From<select class="input" name="start">${options(hoursOf(s), start, hourLabel)}</select></label>
-      <label class="field">To<select class="input" name="end">${options(ends, start + 1, hourLabel)}</select></label></div>
+function blockModal(day, from) {
+  const list = A.d.pricing, keys = list.map(x => x.key), lab = k => { const x = list.find(y => y.key === k); return x ? spanLabel([x.start, x.end]) : k; };
+  formModal('Block time', `<p class="modal-sub">${fmtDate(day, { weekday: 'long', day: 'numeric', month: 'long' })}. Blocked slots cannot be booked online.</p>
+    <div class="grid-2"><label class="field">From slot<select class="input" name="from">${options(keys, from, lab)}</select></label>
+      <label class="field">To slot (included)<select class="input" name="to">${options(keys, from, lab)}</select></label></div>
     <label class="field">Reason<input class="input" name="reason" value="Maintenance" maxlength="80"></label>`,
   async f => { await call('saveBlock', { ...f, date: day }); toast('Time blocked'); }, 'Block time');
 }
@@ -196,8 +211,8 @@ const ACTIONS = {
     if (!confirm(`Cancel ${id} for ${b.name}?${b.paid > 0 ? `\n\n${taka(b.paid)} was paid. Record a Refund payment if you return it.` : ''}`)) return;
     mutate('setStatus', { id, status: 'Cancelled' }, `${id} cancelled`);
   },
-  'book-slot': h => bookingModal(null, { date: A.f.day || A.d.today, start: Number(h) }),
-  block: h => blockModal(A.f.day || A.d.today, Number(h)),
+  'book-slot': k => bookingModal(null, { date: A.f.day || A.d.today, slot: k }),
+  block: k => blockModal(A.f.day || A.d.today, k),
   unblock: id => mutate('remove', { sheet: 'Blocks', id }, 'Time opened again'),
   day: n => { A.f.day = Number(n) ? addDays(A.f.day || A.d.today, Number(n)) : A.d.today; A.f.cal = A.f.day.slice(0, 7); render(); },
   'view-customer': phone => { A.f.q = phone; A.f.status = A.f.from = A.f.to = ''; location.hash = 'bookings'; },
@@ -207,10 +222,10 @@ const ACTIONS = {
   'edit-exp': id => expenseModal(A.d.expenses.find(e => e.id === id)),
   'del-exp': id => confirm('Delete this expense?') && mutate('remove', { sheet: 'Expenses', id }, 'Expense deleted'),
   'del-pay': id => confirm('Delete this payment record?') && mutate('remove', { sheet: 'Payments', id }, 'Payment deleted'),
-  'add-band': () => $('#rateRows').insertAdjacentHTML('beforeend', A.bandRow({ label: '', start: A.d.settings.openHour, end: A.d.settings.closeHour, weekday: '', weekend: '' })),
+  'add-band': () => $('#rateRows').insertAdjacentHTML('beforeend', A.bandRow({ group: A.d.pricing.length ? A.d.pricing[A.d.pricing.length - 1].group : '', start: A.d.pricing.length ? A.d.pricing[A.d.pricing.length - 1].end : '', end: '', weekday: '', weekend: '' })),
   'del-band': (_, btn) => btn.closest('tr').remove(),
-  'export-bookings': () => csv('bookings', ['ID', 'Created', 'Source', 'Name', 'Phone', 'Date', 'Time', 'Hours', 'Regular', 'Total', 'Paid', 'Due', 'Status', 'Method', 'TrxID', 'Note'],
-    A.view.map(b => [b.id, b.createdAt, b.source, b.name, b.phone, b.date, bTime(b), b.hours, b.regular, b.total, b.paid, b.due, b.status, b.payMethod, b.trxId, b.note])),
+  'export-bookings': () => csv('bookings', ['ID', 'Created', 'Source', 'Name', 'Phone', 'Date', 'Time', 'Slots', 'Regular', 'Total', 'Paid', 'Due', 'Status', 'Method', 'TrxID', 'Note'],
+    A.view.map(b => [b.id, b.createdAt, b.source, b.name, b.phone, b.date, bTime(b), b.sp.length, b.regular, b.total, b.paid, b.due, b.status, b.payMethod, b.trxId, b.note])),
   'export-payments': () => csv('payments', ['ID', 'Date', 'Booking', 'Customer', 'Method', 'Reference', 'Amount', 'Note'],
     A.d.payments.map(p => [p.id, p.date, p.bookingId, A.byId[p.bookingId]?.name, p.method, p.ref, p.amount, p.note])),
   'export-expenses': () => csv('expenses', ['ID', 'Date', 'Title', 'Category', 'Amount', 'Note'], A.view.map(e => [e.id, e.date, e.title, e.category, e.amount, e.note])),
@@ -229,10 +244,10 @@ function csv(name, header, rows) {
 /* ───── Page forms (data-form) ───── */
 
 const FORMS = {
-  offer: f => call('saveSettings', { values: { offerActive: f.offerActive ? 'TRUE' : 'FALSE', offerPercent: f.offerPercent, offerTitle: f.offerTitle } }),
+  offer: f => call('saveSettings', { values: { offerActive: f.offerActive ? 'TRUE' : 'FALSE', offerPercent: f.offerPercent, offerTitle: f.offerTitle, offerNote: f.offerNote } }),
   rates: (_, form) => call('savePricing', { rows: $$('#rateRows tr', form).map(tr => {
-    const v = n => $(`[name=${n}]`, tr).value, label = v('label').trim();
-    return { band: label.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 20) || 'band', label, start: v('start'), end: v('end'), weekday: v('weekday'), weekend: v('weekend') };
+    const v = n => $(`[name=${n}]`, tr).value;
+    return { group: v('group').trim(), start: v('start'), end: v('end'), weekday: v('weekday'), weekend: v('weekend') };
   }) }),
   settings: (f, form) => {
     delete f.wd;
