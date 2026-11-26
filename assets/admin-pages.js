@@ -200,6 +200,9 @@ const PAGES = {
         <label class="switch"><input type="checkbox" name="offerActive" ${s.offerActive ? 'checked' : ''}><span></span>Give the discount when customers book</label>
         <div class="grid-2"><label class="field">Discount (%)<input class="input" type="number" min="0" max="90" name="offerPercent" value="${s.offerPercent}"></label>
         <label class="field">Banner text<input class="input" name="offerTitle" value="${esc(s.offerTitle)}" maxlength="80"></label></div>
+        <div class="grid-2"><label class="field"><span>Offer starts <small>game date, empty = from now</small></span><input class="input" type="date" name="offerFrom" value="${esc(s.offerFrom)}"></label>
+        <label class="field"><span>Offer ends <small>game date, empty = no end</small></span><input class="input" type="date" name="offerTo" value="${esc(s.offerTo)}"></label></div>
+        <p class="meta">The discount is given only for games played on these dates. A booking made today for a later date outside them pays the full price. After the end date the banner hides by itself.</p>
         <label class="field"><span>Extra offer line <small>shown under prices, leave empty to hide</small></span><input class="input" name="offerNote" value="${esc(s.offerNote)}" maxlength="120"></label>
         <div class="form-end"><button class="btn btn-turf">${icon('content-save')}Save offer</button></div></form>`)
     + panel('Slots and booking rates', `<p class="meta">Each row is one bookable slot with its regular booking rate. The price table on the site shows these rates; the discount above is applied only when a customer books. A slot may end after midnight (e.g. 23:00 to 00:30).</p>

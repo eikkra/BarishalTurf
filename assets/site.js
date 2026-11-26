@@ -95,7 +95,7 @@ function applyBrand() {
   $$('[data-href]').forEach(el => { el.href = links[el.dataset.href] || '#'; el.hidden = !links[el.dataset.href]; });
   const map = `https://www.google.com/maps?q=${encodeURIComponent(s.mapQuery)}&output=embed`;
   if ($('#map').src !== map) $('#map').src = map;
-  $('#offerBar').hidden = !s.offerActive;
+  $('#offerBar').hidden = !offerLive();
   const p = S.cfg.pricing, open = p.length ? `${tLabel(p[0].start)} – ${tLabel(p[p.length - 1].end)}` : '';
   $('#openHours').textContent = `Every day, ${open}`;
   $('#footHours').textContent = open;
@@ -123,6 +123,11 @@ function applyBrand() {
 }
 
 const weekendDays = () => splitList(S.cfg.settings.weekendDays).map(Number);
+/** Same rule as the server: the discount covers games played between offerFrom and offerTo. */
+const offerOn = date => { const s = S.cfg.settings; return s.offerActive && (!s.offerFrom || date >= s.offerFrom) && (!s.offerTo || date <= s.offerTo); };
+const offerLive = () => S.cfg.settings.offerActive && (!S.cfg.settings.offerTo || S.today <= S.cfg.settings.offerTo);
+const offerDates = () => { const s = S.cfg.settings, f = d => fmtDate(d, { day: 'numeric', month: 'short' });
+  return s.offerFrom && s.offerTo ? `For games from ${f(s.offerFrom)} to ${f(s.offerTo)}` : s.offerTo ? `For games until ${f(s.offerTo)}` : s.offerFrom ? `For games from ${f(s.offerFrom)}` : ''; };
 const isWeekend = date => weekendDays().includes(new Date(date + 'T12:00:00Z').getUTCDay()) || splitList(S.cfg.settings.holidays).includes(date);
 
 /** [0..4] → "Sunday to Thursday", [5, 6] → "Friday & Saturday" */
@@ -133,11 +138,12 @@ function dayRange(list) {
 }
 
 function renderPrices() {
-  const s = S.cfg.settings, wk = weekendDays(), offer = s.offerActive, todayWk = isWeekend(S.today);
+  const s = S.cfg.settings, wk = weekendDays(), offer = offerLive(), todayWk = isWeekend(S.today);
   $('#offers').innerHTML = [
-    offer && [`${s.offerPercent}% off`, s.offerTitle, 'bullhorn-variant'],
+    offer && [`${s.offerPercent}% off`, [s.offerTitle, offerDates()].filter(Boolean).join('. '), 'bullhorn-variant'],
     s.offerNote && ['Bonus', s.offerNote, 'gift-outline'],
-    [`${s.advancePercent}% advance`, `Pay at least ${s.advancePercent}% to book your slot`, 'calendar-check'],
+    s.advancePercent >= 100 ? ['Full payment', 'Pay the Full Amount to Confirm Your Slot', 'calendar-check']
+      : [`${s.advancePercent}% advance`, `Pay at least ${s.advancePercent}% to book your slot`, 'calendar-check'],
   ].filter(Boolean).map(([t, d, ic], i) => `<div class="offer" style="--i:${i}">${icon(ic)}<div><b>${esc(t)}</b><span>${esc(d)}</span></div></div>`).join('');
 
   // One table like the flyer: every slot with its weekday and weekend booking rate (the offer shows when booking)
@@ -154,8 +160,7 @@ function renderPrices() {
   }).join('');
   const cols = compact ? [36, 32, 32] : [18, 26, 28, 28];
   $('#rateTables').innerHTML = `<div class="rate"><table class="ptable ${compact ? 'compact' : ''}"><colgroup>${cols.map(w => `<col style="width:${w}%">`).join('')}</colgroup><thead>
-    <tr>${compact ? '<th rowspan="2">Time</th>' : '<th rowspan="2">Slot</th><th rowspan="2">Time</th>'}${head(false)}${head(true)}</tr>
-    <tr><th class="wd">Booking rate</th><th class="we">Booking rate</th></tr></thead>
+    <tr>${compact ? '<th>Time</th>' : '<th>Slot</th><th>Time</th>'}${head(false)}${head(true)}</tr></thead>
     <tbody>${body}</tbody></table></div>`;
 }
 matchMedia('(max-width: 760px)').addEventListener('change', () => S.cfg && renderPrices());
@@ -223,7 +228,7 @@ async function loadDay(date = S.date) {
 }
 
 function renderBoard() {
-  const slots = S.days[S.date] || [], offer = S.cfg.settings.offerActive;
+  const slots = S.days[S.date] || [], offer = offerOn(S.date);
   [...S.sel].forEach(k => { if (slots.find(x => x.key === k)?.state !== 'free') S.sel.delete(k); }); // someone took it meanwhile
   const groups = [...new Set(slots.map(x => x.group))].map(g => slots.filter(x => x.group === g));
   $('#board').innerHTML = groups.map(list => `
@@ -255,16 +260,16 @@ function renderSummary() {
     bar.hidden = true;
     return;
   }
-  const s = S.cfg.settings, q = quote(), advance = Math.ceil(q.total * s.advancePercent / 100), n = c => `${c} slot${c > 1 ? 's' : ''}`;
+  const s = S.cfg.settings, q = quote(), advance = Math.ceil(q.total * s.advancePercent / 100), full = s.advancePercent >= 100, n = c => `${c} slot${c > 1 ? 's' : ''}`;
   el.innerHTML = `<h3>Your booking</h3>
     <ul class="picked">${q.runs.map(r => `<li><b>${spanLabel(r.span)}</b><span>${n(r.count)}, ${taka(r.total)}</span></li>`).join('')}</ul>
     <dl><div><dt>Day</dt><dd>${fmtDate(S.date, { weekday: 'long', day: 'numeric', month: 'short' })}</dd></div>
       <div><dt>Slots</dt><dd>${n(q.count)}</dd></div>
       ${q.regular > q.total ? `<div><dt>Discount (${s.offerPercent}%)</dt><dd>- ${taka(q.regular - q.total)}</dd></div>` : ''}
       <div class="total"><dt>Total</dt><dd>${q.regular > q.total ? `<s>${taka(q.regular)}</s>` : ''}${taka(q.total)}</dd></div>
-      <div><dt>Advance to confirm</dt><dd>${taka(advance)} (${s.advancePercent}%)</dd></div></dl>
+      <div><dt>${full ? 'Pay to confirm' : 'Advance to confirm'}</dt><dd>${taka(advance)}${full ? ' (full amount)' : ` (${s.advancePercent}%)`}</dd></div></dl>
     <button class="btn btn-gold" id="sendBtn" type="button">${icon('cellphone-check')}Continue to payment</button>
-    <p class="fine">Next: pay ${taka(advance)} by bKash or Nagad within ${mins(s.payMinutes)} and enter the TrxID. Your slots show as On hold until we confirm.</p>`;
+    <p class="fine">Next: pay ${full ? 'the full amount, ' : ''}${taka(advance)} by bKash or Nagad within ${mins(s.payMinutes)} and enter the TrxID. Your slots show as On hold until we confirm.</p>`;
   $('#sendBtn').onclick = submit;
   $('#mbTime').textContent = `${fmtDate(S.date, { day: 'numeric', month: 'short' })}, ${n(q.count)}`;
   $('#mbTotal').textContent = taka(q.total);
@@ -306,12 +311,12 @@ function payModal(h) {
     <div class="pay-methods" role="radiogroup" aria-label="Pay with">
       ${['bKash', 'Nagad'].map(m => `<button type="button" role="radio" class="pm pm-${m.toLowerCase()}" data-m="${m}" aria-checked="${m === method}">${m}</button>`).join('')}</div>
     <ol class="pay-steps">
-      <li>Send Money <b>${taka(h.advance)}</b> or more to <b id="payNum"></b> <button type="button" class="copy" data-copy="num">${icon('content-copy')}Copy</button></li>
+      <li>Send Money <b>${taka(h.advance)}</b>${h.advance < h.total ? ' or more' : ''} to <b id="payNum"></b> <button type="button" class="copy" data-copy="num">${icon('content-copy')}Copy</button></li>
       <li>Reference: <b>${esc(h.id)}</b> <button type="button" class="copy" data-copy="id">${icon('content-copy')}Copy</button></li>
       <li>Enter the TrxID from your <span id="payName">bKash</span> message below.</li></ol>
     ${s.paymentInfo ? `<p class="pay-note">${esc(s.paymentInfo)}</p>` : ''}
     <form class="pay-form" novalidate>
-      <div class="grid-2"><label class="field">Amount sent (৳)<input class="input" name="amount" type="number" inputmode="numeric" min="${h.advance}" max="${h.total}" value="${h.advance}" required></label>
+      <div class="grid-2"><label class="field">Amount sent (৳)<input class="input" name="amount" type="number" inputmode="numeric" min="${h.advance}" max="${h.total}" value="${h.advance}" ${h.advance >= h.total ? 'readonly' : ''} required></label>
       <label class="field">TrxID<input class="input trx" name="trxId" autocomplete="off" autocapitalize="characters" placeholder="9BG7XK2LMQ" maxlength="20" required></label></div>
       <button class="btn btn-gold btn-lg">${icon('check-decagram')}Confirm booking</button>
     </form>`);

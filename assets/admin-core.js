@@ -244,7 +244,7 @@ function csv(name, header, rows) {
 /* ───── Page forms (data-form) ───── */
 
 const FORMS = {
-  offer: f => call('saveSettings', { values: { offerActive: f.offerActive ? 'TRUE' : 'FALSE', offerPercent: f.offerPercent, offerTitle: f.offerTitle, offerNote: f.offerNote } }),
+  offer: f => call('saveSettings', { values: { offerActive: f.offerActive ? 'TRUE' : 'FALSE', offerPercent: f.offerPercent, offerTitle: f.offerTitle, offerNote: f.offerNote, offerFrom: f.offerFrom, offerTo: f.offerTo } }),
   rates: (_, form) => call('savePricing', { rows: $$('#rateRows tr', form).map(tr => {
     const v = n => $(`[name=${n}]`, tr).value;
     return { group: v('group').trim(), start: v('start'), end: v('end'), weekday: v('weekday'), weekend: v('weekend') };
