@@ -13,7 +13,10 @@ const overlaps = (sp, a, z) => sp.some(([x, y]) => x < z && a < y);
 /** How many price-list slots the day's bookings use */
 const slotsTaken = d => A.d.pricing.filter(x => (A.byDate[d] || []).some(b => overlaps(b.sp, x.start, x.end))).length;
 /** Online payment the customer sent, waiting for the admin to check the TrxID */
-const claim = b => (b.trxId && !b.paid ? `<small class="claim">${esc(b.payMethod)} ${taka(b.payClaim)} · TrxID <b>${esc(b.trxId)}</b></small>` : '');
+/** A website booking whose payment the admin still has to check (TrxID) or collect (cash). */
+const unchecked = b => b.payMethod && Number(b.payClaim) > 0 && !b.paid;
+const claim = b => (unchecked(b) ? `<small class="claim${b.trxId ? '' : ' cash'}">${b.trxId ? `${esc(b.payMethod)} ${taka(b.payClaim)} · TrxID <b>${esc(b.trxId)}</b>` : `Cash ${taka(b.payClaim)} · collect at counter`}</small>` : '');
+const confirmLabel = b => (unchecked(b) ? (b.trxId ? 'Verify & confirm' : 'Cash received & confirm') : 'Confirm');
 const sumBy = (arr, k) => arr.reduce((t, x) => t + (Number(typeof k === 'function' ? k(x) : x[k]) || 0), 0);
 const kpi = (ic, label, value, sub = '') => `<div class="kpi">${icon(ic)}<span>${label}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
 const empty = (msg, ic = 'inbox-outline') => `<div class="empty">${icon(ic)}<p>${msg}</p></div>`;
@@ -27,7 +30,7 @@ const panel = (title, body, extra = '') => `<section class="panel"><div class="p
 function waBtn(b) {
   const s = A.d.settings, slot = `${fmtDate(b.date, { weekday: 'short', day: 'numeric', month: 'short' })}, ${bTime(b)}`;
   const text = b.status === 'Pending'
-    ? `Hi ${b.name}, we got your booking ${b.id} for ${slot}${b.trxId ? ` with TrxID ${b.trxId}. We are checking the payment.` : `. Please send ${taka(Math.max(0, Math.ceil(b.total * s.advancePercent / 100) - b.paid))} advance by bKash/Nagad to ${s.bkashNumber} with reference ${b.id}.`}`
+    ? `Hi ${b.name}, we got your booking ${b.id} for ${slot}${b.trxId ? ` with TrxID ${b.trxId}. We are checking the payment.` : unchecked(b) ? `. Please pay ${taka(b.payClaim)} in cash at the counter to confirm it.` : `. Please send ${taka(Math.max(0, Math.ceil(b.total * s.advancePercent / 100) - b.paid))} advance by bKash/Nagad to ${s.bkashNumber} with reference ${b.id}.`}`
     : `Hi ${b.name}, your booking ${b.id} for ${slot} is ${b.status.toLowerCase()}. ${b.due > 0 ? `Due: ${taka(b.due)}. ` : ''}Thank you, ${s.name}`;
   return `<a class="btn btn-icon btn-ghost" href="${waLink(b.phone, text)}" target="_blank" rel="noopener" title="WhatsApp ${esc(b.name)}" aria-label="WhatsApp ${esc(b.name)}">${icon('whatsapp')}</a>`;
 }
@@ -80,8 +83,8 @@ const PAGES = {
     const todays = bk.filter(b => b.date === today && b.held).sort((a, b) => t0(a) - t0(b));
     const requests = bk.filter(b => b.status === 'Pending' && b.source === 'web' && b.date >= today).sort((a, b) => String(b.createdAt).localeCompare(a.createdAt));
     const reqItem = b => `<li class="item"><div class="who">${who(b)}</div><div>${when(b)}</div>
-      <div>${taka(b.total)}${claim(b) || `<small>${b.paid ? `Paid ${taka(b.paid)}` : 'No advance yet'}</small>`}</div><div>${chip(b.trxId && !b.paid ? 'Check' : 'Pending')}</div>
-      <div class="item-act">${act('confirm', b.id, 'check-decagram', b.trxId ? 'Verify & confirm' : 'Confirm', 'btn-turf')}${iconAct('pay', b.id, 'cash-plus', 'Record payment')}${waBtn(b)}${iconAct('cancel', b.id, 'close', 'Cancel booking')}</div></li>`;
+      <div>${taka(b.total)}${claim(b) || `<small>${b.paid ? `Paid ${taka(b.paid)}` : 'No advance yet'}</small>`}</div><div>${chip(unchecked(b) ? 'Check' : 'Pending')}</div>
+      <div class="item-act">${act('confirm', b.id, 'check-decagram', confirmLabel(b), 'btn-turf')}${iconAct('pay', b.id, 'cash-plus', 'Record payment')}${waBtn(b)}${iconAct('cancel', b.id, 'close', 'Cancel booking')}</div></li>`;
     const dayItem = b => `<li class="item"><div class="time">${bTime(b)}</div><div class="who">${who(b)}</div>
       <div>${taka(b.total)}<small>${b.due > 0 ? `Due ${taka(b.due)}` : 'Fully paid'}</small></div><div>${chip(b.status)}</div>
       <div class="item-act">${b.due > 0 ? iconAct('pay', b.id, 'cash-plus', 'Record payment') : ''}${iconAct('edit', b.id, 'pencil', 'Edit')}${waBtn(b)}</div></li>`;
@@ -112,7 +115,7 @@ const PAGES = {
     <p class="meta">${rows.length} bookings, ${taka(sumBy(rows.filter(b => b.status !== 'Cancelled'), 'total'))} booked value</p>
     ${table(['Booking', 'Customer', 'Date & time', 'Total', 'Paid', 'Due', 'Status', 'Payment', ''], shown.map(b => [
       `<button class="link" data-act="view" data-id="${esc(b.id)}">${esc(b.id)}</button><small>${b.source === 'web' ? 'Website' : 'Counter'}</small>`, who(b), when(b), taka(b.total), taka(b.paid),
-      b.due > 0 ? `<b class="due">${taka(b.due)}</b>` : taka(0), statusSelect(b), b.trxId && !b.paid && b.status === 'Pending' ? chip('Check') : chip(b.pay),
+      b.due > 0 ? `<b class="due">${taka(b.due)}</b>` : taka(0), statusSelect(b), unchecked(b) && b.status === 'Pending' ? chip('Check') : chip(b.pay),
       `<div class="item-act">${iconAct('edit', b.id, 'pencil', 'Edit')}${b.due > 0 ? iconAct('pay', b.id, 'cash-plus', 'Record payment') : ''}${waBtn(b)}</div>`]), 'No bookings match these filters.')}
     ${rows.length > shown.length ? `<button class="btn more" data-act="more">Show more (${rows.length - shown.length} left)</button>` : ''}`;
   },
@@ -216,6 +219,7 @@ const PAGES = {
     const s = A.d.settings, field = ([k, label, type = 'text', hint = '']) => {
       const head = `<span>${label} ${hint ? `<small>${hint}</small>` : ''}</span>`;
       if (type === 'images') return `<label class="field wide">${head}<textarea class="input" name="${k}" data-thumbs>${esc(s[k])}</textarea>${thumbs(s[k])}</label>`;
+      if (type === 'switch') return `<label class="switch field wide"><input type="checkbox" name="${k}" ${s[k] ? 'checked' : ''}><span></span>${label} ${hint ? `<small>${hint}</small>` : ''}</label>`;
       if (type === 'textarea') return `<label class="field">${head}<textarea class="input" name="${k}">${esc(s[k])}</textarea></label>`;
       return `<label class="field">${head}<input class="input" type="${type}" name="${k}" value="${esc(s[k])}"></label>`;
     };
@@ -241,7 +245,7 @@ const SETTING_GROUPS = [
   ['About & footer', [['aboutTitle', 'About heading'], ['brandLine', 'Brand words', 'text', 'comma separated, e.g. Play, Friends, Fitness, Fun'],
     ['aboutText', 'About text', 'textarea'], ['footerText', 'Footer text', 'textarea'],
     ['footerNote', 'Footer note box', 'text', 'e.g. night match info'], ['aboutImage', 'About photo', 'images', 'empty = first slideshow photo']]],
-  ['Online payment', [['bkashNumber', 'bKash number'], ['nagadNumber', 'Nagad number'], ['paymentInfo', 'Extra note on the payment screen', 'textarea']]],
+  ['Online payment', [['cashActive', 'Offer "Cash" on the website payment screen', 'switch', 'no TrxID; the booking stays On hold until you confirm the cash'], ['bkashNumber', 'bKash number'], ['nagadNumber', 'Nagad number'], ['paymentInfo', 'Extra note on the payment screen', 'textarea']]],
 ];
 
 function periodRange(p) {
@@ -272,7 +276,7 @@ function dayView(day) {
         <div><small>Paying now, kept till ${till(x.until)}</small></div><div></div><div></div></li>`;
     if (r.type === 'booking') return `<li class="srow ${x.status === 'Pending' ? 'onhold' : 'booked'}"><div class="stime">${time}${bTime(x) !== time ? `<small>part of ${esc(x.id)}</small>` : ''}</div><div class="who">${who(x)}</div>
         <div>${taka(x.total)}${claim(x) || `<small>${x.due > 0 ? `Due ${taka(x.due)}` : 'Fully paid'}</small>`}</div><div>${x.status === 'Pending' ? `<span class="chip chip-Pending">${icon('clock-outline')}On hold</span>` : chip(x.status)}</div>
-        <div class="item-act">${x.status === 'Pending' && x.trxId ? act('confirm', x.id, 'shield-check', 'Verify & confirm', 'btn-turf') : ''}${x.due > 0 && !(x.trxId && !x.paid) ? iconAct('pay', x.id, 'cash-plus', 'Record payment') : ''}${iconAct('edit', x.id, 'pencil', 'Edit')}${waBtn(x)}</div></li>`;
+        <div class="item-act">${x.status === 'Pending' && unchecked(x) ? act('confirm', x.id, 'shield-check', confirmLabel(x), 'btn-turf') : ''}${x.due > 0 && !unchecked(x) ? iconAct('pay', x.id, 'cash-plus', 'Record payment') : ''}${iconAct('edit', x.id, 'pencil', 'Edit')}${waBtn(x)}</div></li>`;
     if (r.type === 'blocked') return `<li class="srow blocked"><div class="stime">${time}</div><div class="who"><b>${icon('cone')} ${esc(x.reason)}</b><small>Closed for booking</small></div>
         <div></div><div></div><div class="item-act">${act('unblock', x.id, 'lock-open-variant-outline', 'Open again')}</div></li>`;
     return `<li class="srow free${r.start < now ? ' gone' : ''}"><div class="stime">${time}</div><div class="who"><b>Free</b></div><div></div><div></div>

@@ -303,13 +303,15 @@ function invalid(name, msg) {
 
 function payModal(h) {
   const s = S.cfg.settings, day = fmtDate(h.date, { weekday: 'short', day: 'numeric', month: 'short' });
-  const numbers = { bKash: s.bkashNumber, Nagad: s.nagadNumber };
+  const numbers = { bKash: s.bkashNumber, Nagad: s.nagadNumber }, methods = ['bKash', 'Nagad', ...(s.cashActive ? ['Cash'] : [])];
   let method = 'bKash', paid = false;
   const dlg = openModal(`<h2>Pay to book</h2>
     <div class="pay-head"><div><span>Booking ID</span><b>${esc(h.id)}</b></div><div class="pay-timer" role="timer"><span>Time left</span><b id="payClock">${clock(h.until - Date.now())}</b></div></div>
     <p class="pay-sum">${icon('calendar')} ${day}: <b>${spansText(h.sp)}</b> · Total ${taka(h.total)}</p>
     <div class="pay-methods" role="radiogroup" aria-label="Pay with">
-      ${['bKash', 'Nagad'].map(m => `<button type="button" role="radio" class="pm pm-${m.toLowerCase()}" data-m="${m}" aria-checked="${m === method}">${m}</button>`).join('')}</div>
+      ${methods.map(m => `<button type="button" role="radio" class="pm pm-${m.toLowerCase()}" data-m="${m}" aria-checked="${m === method}">${m === 'Cash' ? icon('cash') : ''}${m}</button>`).join('')}</div>
+    <div class="pay-cash" hidden>${icon('storefront-outline')}<p>Pay <b>${taka(h.advance)}</b>${h.advance < h.total ? ' or more' : ''} in cash at the arena counter.
+      Your slots show <b>On hold</b> and turn <b>Booked</b> once we receive the cash.</p></div>
     <ol class="pay-steps">
       <li>Send Money <b>${taka(h.advance)}</b>${h.advance < h.total ? ' or more' : ''} to <b id="payNum"></b> <button type="button" class="copy" data-copy="num">${icon('content-copy')}Copy</button></li>
       <li>Reference: <b>${esc(h.id)}</b> <button type="button" class="copy" data-copy="id">${icon('content-copy')}Copy</button></li>
@@ -317,12 +319,17 @@ function payModal(h) {
     ${s.paymentInfo ? `<p class="pay-note">${esc(s.paymentInfo)}</p>` : ''}
     <form class="pay-form" novalidate>
       <div class="grid-2"><label class="field">Amount sent (৳)<input class="input" name="amount" type="number" inputmode="numeric" min="${h.advance}" max="${h.total}" value="${h.advance}" ${h.advance >= h.total ? 'readonly' : ''} required></label>
-      <label class="field">TrxID<input class="input trx" name="trxId" autocomplete="off" autocapitalize="characters" placeholder="9BG7XK2LMQ" maxlength="20" required></label></div>
+      <label class="field" data-online>TrxID<input class="input trx" name="trxId" autocomplete="off" autocapitalize="characters" placeholder="9BG7XK2LMQ" maxlength="20" required></label></div>
       <button class="btn btn-gold btn-lg">${icon('check-decagram')}Confirm booking</button>
     </form>`);
   const setMethod = m => {
     method = m;
+    const cash = m === 'Cash';
     $$('.pm', dlg).forEach(b => b.setAttribute('aria-checked', b.dataset.m === m));
+    [$('.pay-steps', dlg), $('[data-online]', dlg), $('.pay-note', dlg)].forEach(el => { if (el) el.hidden = cash; });
+    $('.pay-cash', dlg).hidden = !cash;
+    $('[name=amount]', dlg).previousSibling.textContent = cash ? 'Cash amount (৳)' : 'Amount sent (৳)';
+    if (cash) return;
     $('#payNum', dlg).textContent = numbers[m];
     $('#payName', dlg).textContent = m;
   };
@@ -347,9 +354,9 @@ function payModal(h) {
   });
   $('form', dlg).addEventListener('submit', async e => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target)), amt = Number(f.amount), trx = f.trxId.trim();
+    const f = Object.fromEntries(new FormData(e.target)), amt = Number(f.amount), cash = method === 'Cash', trx = cash ? '' : f.trxId.trim();
     if (!(amt >= h.advance && amt <= h.total)) return toast(`Amount must be between ${taka(h.advance)} and ${taka(h.total)}.`, 'error');
-    if (!/^[A-Za-z0-9]{6,20}$/.test(trx)) return toast('Enter the TrxID from your payment message.', 'error');
+    if (!cash && !/^[A-Za-z0-9]{6,20}$/.test(trx)) return toast('Enter the TrxID from your payment message.', 'error');
     await busy(e.submitter || $('button', e.target), async () => {
       try {
         const r = await api('pay', { id: h.id, phone: h.phone, method, trxId: trx, amount: amt });
@@ -365,13 +372,14 @@ function payModal(h) {
 
 function doneView(dlg, r) {
   const s = S.cfg.settings, day = fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' });
-  const msg = `Hello ${s.name}, I booked ${r.id}.\nDay: ${day}\nTime: ${spansText(r.sp)}\nName: ${r.name}\nPaid: ${taka(r.payClaim)} by ${r.payMethod}\nTrxID: ${r.trxId}\nPlease confirm.`;
+  const cash = !r.trxId, paidLine = cash ? `Cash ${taka(r.payClaim)} at the counter` : `Paid ${taka(r.payClaim)} by ${r.payMethod}, TrxID ${r.trxId}`;
+  const msg = `Hello ${s.name}, I booked ${r.id}.\nDay: ${day}\nTime: ${spansText(r.sp)}\nName: ${r.name}\n${paidLine}\nPlease confirm.`;
   dlg.innerHTML = `<button class="modal-x" type="button" aria-label="Close">${icon('close')}</button>
     ${icon('check-circle', 'done-icon')}<h2>Booking received</h2>
     <p>Your booking ID</p><div class="booking-ids"><span>${esc(r.id)}</span></div>
-    <ul class="done-list"><li>${icon('calendar')} ${day}: ${spansText(r.sp)}</li><li>${icon('cash-check')} Paid ${taka(r.payClaim)} by ${esc(r.payMethod)}, TrxID ${esc(r.trxId)}</li>
+    <ul class="done-list"><li>${icon('calendar')} ${day}: ${spansText(r.sp)}</li><li>${icon(cash ? 'cash' : 'cash-check')} ${esc(paidLine)}</li>
       <li>${icon('cash')} Total ${taka(r.total)}, rest ${taka(r.total - r.payClaim)} at the turf</li></ul>
-    <div class="pay-box">Your slots are <b>On hold</b> while we check the payment. Once confirmed they show as <b>Booked</b> and you get a WhatsApp message.</div>
+    <div class="pay-box">Your slots are <b>On hold</b> while we ${cash ? 'wait for the cash' : 'check the payment'}. Once confirmed they show as <b>Booked</b> and you get a WhatsApp message.</div>
     <div class="modal-actions"><button class="btn" data-close>Done</button>
     <a class="btn btn-turf" href="${waLink(s.whatsapp, msg)}" target="_blank" rel="noopener">${icon('whatsapp')}Send on WhatsApp</a></div>`;
 }

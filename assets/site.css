@@ -349,3 +349,11 @@ details p { margin: 0 0 18px; color: var(--muted); max-width: 64ch; }
 .pay-over { display: grid; justify-items: center; gap: 8px; padding: 18px; border-radius: 14px; background: var(--bad-bg); color: var(--bad); text-align: center; }
 .pay-over iconify-icon { font-size: 34px; }
 .pay-over p { margin: 0; }
+
+/* Cash at the counter (payment screen) */
+.pay-methods:has(.pm-cash) { grid-template-columns: repeat(3, 1fr); }
+.pm-cash { color: #0f5a36; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.pm-cash[aria-checked="true"] { background: #0f5a36; border-color: #0f5a36; color: #fff; }
+.pay-cash { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; margin-bottom: 12px; border-radius: 12px; background: #eef7f1; border: 1px solid #cfe6d8; color: #18452f; }
+.pay-cash iconify-icon { font-size: 26px; flex: none; color: #0f5a36; }
+.pay-cash p { margin: 0; font-size: 14.5px; line-height: 1.5; }

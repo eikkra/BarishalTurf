@@ -265,3 +265,4 @@ body { background: var(--chalk); }
 .slot-pick label.taken { opacity: .45; cursor: not-allowed; text-decoration: line-through; }
 .tbl.rates input[type="time"] { min-width: 112px; }
 .sched-day .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.claim.cash { color: #0f5a36 !important; }
